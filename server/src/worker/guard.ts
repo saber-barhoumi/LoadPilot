@@ -83,7 +83,6 @@ export async function checkOwnership(
   try {
     const response = await fetchImpl(url, {
       redirect: "manual",
-      cache: "no-store",
       signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
     });
     if (response.status !== 200) {
