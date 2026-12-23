@@ -1,4 +1,11 @@
-import type { BrowserContext, CDPSession, Page, Request } from "playwright";
+import {
+  chromium,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+  type Request,
+} from "playwright";
+import { createTempProfile, removeDir } from "../lib/cleanup.js";
 import { isAllowedRequest } from "./guard.js";
 
 export interface VisitResult {
@@ -168,5 +175,51 @@ export class GuardedPage {
     } catch {
       return false;
     }
+  }
+}
+
+/** Service workers are blocked because their requests bypass the host guard. */
+export const CONTEXT_OPTIONS = { serviceWorkers: "block", acceptDownloads: false } as const;
+
+function once(action: () => Promise<void>): () => Promise<void> {
+  let result: Promise<void> | undefined;
+  return () => (result ??= action());
+}
+
+/** A guest browser: a temporary profile, emptied between iterations and deleted at the end. */
+export async function openGuestBrowser(
+  hostname: string,
+  headless: boolean,
+  tmpDir: string,
+): Promise<BrowserSession> {
+  const profile = await createTempProfile(tmpDir);
+  let context: BrowserContext | undefined;
+  const close = once(async () => {
+    try {
+      await context?.close();
+    } finally {
+      await removeDir(profile);
+    }
+  });
+
+  try {
+    context = await chromium.launchPersistentContext(profile, { ...CONTEXT_OPTIONS, headless });
+    const guarded = await GuardedPage.create(context, hostname);
+    return {
+      visit: (url, timeoutMs) => guarded.visit(url, timeoutMs),
+      reset: async () => {
+        await guarded.openFreshPage();
+        await guarded.context.clearCookies();
+        const cdp = await guarded.context.newCDPSession(guarded.page);
+        for (const origin of guarded.origins) {
+          await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" });
+        }
+        await cdp.detach();
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
