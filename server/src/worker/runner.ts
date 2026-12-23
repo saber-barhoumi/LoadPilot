@@ -207,6 +207,7 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
     let consecutiveFailures = 0;
     for (let iteration = 1; ; iteration++) {
       const result = await session.visit(config.targetUrl, config.timeoutSec * 1000);
+      if (this.#stopRequested) return { state: "stopped", reason: null }; // aborted, so not counted
       const status = classify(result, config.slowThresholdMs);
       this.#record(iteration, result, status);
 
