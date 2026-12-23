@@ -128,9 +128,23 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
   }
 
   async #loop(session: BrowserSession, config: RunConfig): Promise<Outcome> {
+    let consecutiveFailures = 0;
     for (let iteration = 1; ; iteration++) {
       const result = await session.visit(config.targetUrl, config.timeoutSec * 1000);
-      this.#record(iteration, result, classify(result, config.slowThresholdMs));
+      const status = classify(result, config.slowThresholdMs);
+      this.#record(iteration, result, status);
+
+      if (result.httpStatus === 403 || result.httpStatus === 429) {
+        const reason =
+          result.httpStatus === 403
+            ? "The server is refusing requests (HTTP 403)."
+            : "The server is rate limiting requests (HTTP 429).";
+        return { state: "failed", reason };
+      }
+      consecutiveFailures = status === "success" || status === "slow" ? 0 : consecutiveFailures + 1;
+      if (consecutiveFailures >= config.maxConsecutiveFailures) {
+        return { state: "failed", reason: `${consecutiveFailures} consecutive failures.` };
+      }
 
       if (iteration === config.iterations) return { state: "completed", reason: null };
       await session.reset();
