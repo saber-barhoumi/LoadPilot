@@ -99,3 +99,41 @@ export type ServerEvent = StateEvent | LogEvent | StatsEvent | SnapshotEvent;
 export const SERVER_LOG_LIMIT = 200;
 /** Log lines the UI keeps in memory. */
 export const UI_LOG_LIMIT = 500;
+
+// ---- Ownership verification, saved sessions and API errors ----
+
+export const VERIFY_PATH = "/.well-known/loadpilot-verify.txt";
+
+export interface VerifyTokenResponse {
+  host: string;
+  token: string;
+  /** Where the token must be served. */
+  url: string;
+}
+
+export interface VerifyCheckResponse {
+  host: string;
+  verified: boolean;
+  message: string;
+}
+
+export const SESSION_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,40}$/;
+
+export interface SavedSession {
+  name: string;
+  /** The only host this session may be used on. */
+  host: string;
+  createdAt: string;
+}
+
+export interface SessionsResponse {
+  sessions: SavedSession[];
+  /** The recording currently waiting for the user, if any. */
+  recording: { name: string; host: string } | null;
+}
+
+export interface ApiErrorBody {
+  error: string;
+  /** Validation messages keyed by field name. */
+  fields?: Record<string, string>;
+}
