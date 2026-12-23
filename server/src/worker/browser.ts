@@ -223,3 +223,27 @@ export async function openGuestBrowser(
     throw error;
   }
 }
+
+export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+/** A browser signed in with a recorded session. Its storage is kept between iterations. */
+export async function openSavedBrowser(
+  hostname: string,
+  headless: boolean,
+  storageState: StorageState,
+): Promise<BrowserSession> {
+  const browser = await chromium.launch({ headless });
+  const close = once(() => browser.close());
+  try {
+    const context = await browser.newContext({ ...CONTEXT_OPTIONS, storageState });
+    const guarded = await GuardedPage.create(context, hostname);
+    return {
+      visit: (url, timeoutMs) => guarded.visit(url, timeoutMs),
+      reset: () => guarded.openFreshPage(),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
