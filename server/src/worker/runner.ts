@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   SERVER_LOG_LIMIT,
   type IterationStatus,
@@ -62,6 +61,11 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
   #logs: LogEntry[] = [];
   #nextLogId = 1;
   #finished: Promise<void> = Promise.resolve();
+  #session: BrowserSession | null = null;
+  #pauseRequested = false;
+  #stopRequested = false;
+  /** Set only while waiting between iterations; calling it re-checks the requests above. */
+  #wake: (() => void) | null = null;
 
   constructor(private readonly openBrowser: OpenBrowser) {
     super();
@@ -91,6 +95,8 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
     this.#stats = new StatsTracker();
     this.#logs = [];
     this.#nextLogId = 1;
+    this.#pauseRequested = false;
+    this.#stopRequested = false;
     this.#update({
       runId: randomUUID(),
       state: "running",
@@ -104,22 +110,92 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
     return this.snapshot();
   }
 
+  /** Takes effect after the current iteration, or at once while waiting for the next. */
+  pause(): RunSnapshot {
+    if (this.#progress.state !== "running" || this.#pauseRequested) {
+      throw new RunConflictError("There is no running test to pause.");
+    }
+    this.#pauseRequested = true;
+    if (this.#wake) {
+      this.#log({ status: "info", message: "Paused" });
+      this.#setState("paused");
+      this.#wake();
+    } else {
+      this.#log({ status: "info", message: "Pausing after the current iteration" });
+    }
+    return this.snapshot();
+  }
+
+  resume(): RunSnapshot {
+    if (!this.#pauseRequested || this.#stopRequested || !this.active) {
+      throw new RunConflictError("There is no paused test to resume.");
+    }
+    this.#pauseRequested = false;
+    this.#log({ status: "info", message: "Resumed" });
+    this.#setState("running");
+    this.#wake?.();
+    return this.snapshot();
+  }
+
+  /** Cancels the wait and closes the browser, which also aborts a page load. */
+  stop(): RunSnapshot {
+    if (this.#progress.state !== "running" && this.#progress.state !== "paused") {
+      throw new RunConflictError("There is no active test to stop.");
+    }
+    this.#stopRequested = true;
+    this.#log({ status: "info", message: "Stopping" });
+    this.#setState("stopping");
+    this.#wake?.();
+    this.#session?.close().catch(() => {}); // #execute awaits the same close and reports errors
+    return this.snapshot();
+  }
+
+  /** Returns when it is time for the next iteration, or as soon as a stop is requested. */
+  async #waitForNext(delayMs: number): Promise<void> {
+    const deadline = Date.now() + delayMs;
+    while (!this.#stopRequested) {
+      if (this.#pauseRequested) {
+        this.#setState("paused");
+        await this.#sleep();
+        continue;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      await this.#sleep(remaining);
+    }
+  }
+
+  /** Waits until woken, or until `ms` has passed. */
+  #sleep(ms?: number): Promise<void> {
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined;
+      this.#wake = () => {
+        clearTimeout(timer);
+        this.#wake = null;
+        resolve();
+      };
+      if (ms !== undefined) timer = setTimeout(this.#wake, ms);
+    });
+  }
+
   async #execute(config: RunConfig): Promise<void> {
-    let session: BrowserSession | undefined;
+    const stopped: Outcome = { state: "stopped", reason: null };
     let outcome: Outcome;
     try {
-      session = await this.openBrowser(config);
-      outcome = await this.#loop(session, config);
+      this.#session = await this.openBrowser(config);
+      outcome = this.#stopRequested ? stopped : await this.#loop(this.#session, config);
     } catch (error) {
-      outcome = { state: "failed", reason: errorMessage(error) };
+      // Stopping closes the browser, so whatever was in progress fails.
+      outcome = this.#stopRequested ? stopped : { state: "failed", reason: errorMessage(error) };
     }
 
     this.#setState("stopping");
     try {
-      await session?.close();
+      await this.#session?.close();
     } catch (error) {
       this.#log({ status: "warning", message: `Browser cleanup failed: ${errorMessage(error)}` });
     }
+    this.#session = null;
     this.#log({
       status: outcome.state === "failed" ? "error" : "info",
       message: `Run ${outcome.state}${outcome.reason ? `: ${outcome.reason}` : ""}`,
@@ -148,7 +224,8 @@ export class Runner extends EventEmitter<{ event: [ServerEvent] }> {
 
       if (iteration === config.iterations) return { state: "completed", reason: null };
       await session.reset();
-      await sleep(nextDelayMs(config));
+      await this.#waitForNext(nextDelayMs(config));
+      if (this.#stopRequested) return { state: "stopped", reason: null };
     }
   }
 
