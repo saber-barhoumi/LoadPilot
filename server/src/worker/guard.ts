@@ -127,3 +127,36 @@ export function isAllowedRequest(requestUrl: string, hostname: string): boolean 
   if (INLINE_PROTOCOLS.has(url.protocol)) return true;
   return NETWORK_PROTOCOLS.has(url.protocol) && url.hostname === hostname;
 }
+
+// ---- Local API access rules ----
+
+export interface LocalAccess {
+  hosts: ReadonlySet<string>;
+  origins: ReadonlySet<string>;
+}
+
+/** `uiPorts` are the ports that serve the UI: the server itself, plus Vite in development. */
+export function localAccess(port: number, uiPorts: number[] = [port]): LocalAccess {
+  const names = ["localhost", "127.0.0.1"];
+  return {
+    hosts: new Set(names.map((name) => `${name}:${port}`)),
+    origins: new Set(uiPorts.flatMap((p) => names.map((name) => `http://${name}:${p}`))),
+  };
+}
+
+/** Rejecting unknown Host values defeats DNS rebinding. */
+export function isAllowedHost(host: string | undefined, access: LocalAccess): boolean {
+  return host !== undefined && access.hosts.has(host.toLowerCase());
+}
+
+/**
+ * Browsers send Origin with every WebSocket and every state-changing request,
+ * but not with same-origin GETs, so only those may omit it.
+ */
+export function isAllowedOrigin(
+  origin: string | undefined,
+  access: LocalAccess,
+  required: boolean,
+): boolean {
+  return origin === undefined ? !required : access.origins.has(origin.toLowerCase());
+}
