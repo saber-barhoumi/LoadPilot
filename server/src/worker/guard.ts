@@ -51,3 +51,62 @@ export function generateToken(): string {
 export function verificationUrl(hostname: string): string {
   return `https://${hostname}${VERIFY_PATH}`;
 }
+
+export interface OwnershipResult {
+  verified: boolean;
+  message: string;
+}
+
+const VERIFY_TIMEOUT_MS = 10_000;
+
+/** Reads at most `limit` bytes, so a huge or endless response cannot exhaust memory. */
+async function readLimited(response: Response, limit: number): Promise<string | null> {
+  if (!response.body) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) return null; // leaving the loop cancels the stream
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The host must serve exactly `token`, without redirecting. */
+export async function checkOwnership(
+  hostname: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OwnershipResult> {
+  const url = verificationUrl(hostname);
+  const fail = (message: string): OwnershipResult => ({ verified: false, message });
+  try {
+    const response = await fetchImpl(url, {
+      redirect: "manual",
+      cache: "no-store",
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      const redirected = response.status >= 300 && response.status < 400;
+      return fail(
+        redirected
+          ? `${url} redirects (HTTP ${response.status}). It must return the token directly.`
+          : `${url} returned HTTP ${response.status}.`,
+      );
+    }
+    const body = await readLimited(response, Buffer.byteLength(token));
+    if (body !== token) {
+      return fail(
+        `${url} does not return exactly the token. Check for extra text or a trailing line break.`,
+      );
+    }
+    return { verified: true, message: `Ownership of ${hostname} is verified.` };
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return fail(`${url} did not answer within ${VERIFY_TIMEOUT_MS / 1000} seconds.`);
+    }
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    return fail(`Could not reach ${url}: ${cause instanceof Error ? cause.message : cause}`);
+  }
+}
