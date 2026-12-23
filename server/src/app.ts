@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http";
 import path from "node:path";
+import type { ServerEvent } from "@loadpilot/shared";
 import express, { type RequestHandler } from "express";
+import { WebSocket, WebSocketServer } from "ws";
 import { removeLeftoverProfiles } from "./lib/cleanup.js";
 import { errorHandler, HttpError } from "./lib/httpError.js";
 import { SessionStore } from "./lib/sessionStore.js";
@@ -43,6 +45,36 @@ function localOnly(access: LocalAccess): RequestHandler {
   };
 }
 
+/** Sends a snapshot on connect, then every run event, on `/ws`. */
+function attachEvents(server: Server, runner: Runner, access: LocalAccess): WebSocketServer {
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+
+  server.on("upgrade", (req, socket, head) => {
+    const { host, origin } = req.headers;
+    if (
+      req.url !== "/ws" ||
+      !isAllowedHost(host, access) ||
+      !isAllowedOrigin(origin, access, true)
+    ) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("error", () => ws.terminate());
+      ws.send(JSON.stringify({ type: "snapshot", ...runner.snapshot() } satisfies ServerEvent));
+      sockets.emit("connection", ws, req);
+    });
+  });
+
+  runner.on("event", (event) => {
+    const message = JSON.stringify(event);
+    for (const ws of sockets.clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(message);
+    }
+  });
+  return sockets;
+}
+
 export function createApp(options: AppOptions): App {
   const { access, checkOwnership } = options;
   const tmpDir = path.join(options.dataDir, "tmp");
@@ -80,6 +112,7 @@ export function createApp(options: AppOptions): App {
   app.use(errorHandler);
 
   const server = createServer(app);
+  const sockets = attachEvents(server, runner, access);
   return {
     server,
     runner,
@@ -88,6 +121,7 @@ export function createApp(options: AppOptions): App {
       server.close();
       if (runner.active && runner.snapshot().state !== "stopping") runner.stop();
       await Promise.all([runner.finished, recorder.cancel()]);
+      for (const ws of sockets.clients) ws.terminate();
       server.closeAllConnections();
     },
   };
