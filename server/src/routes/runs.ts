@@ -1,6 +1,12 @@
 import { DEFAULT_RUN_CONFIG, RUN_LIMITS } from "@loadpilot/shared";
+import { Router } from "express";
 import { z } from "zod";
+import { HttpError, parseBody } from "../lib/httpError.js";
+import type { SessionStore } from "../lib/sessionStore.js";
+import type { TokenStore } from "../lib/tokenStore.js";
 import { GuardError, parseTargetUrl } from "../worker/guard.js";
+import { RunConflictError, type Runner } from "../worker/runner.js";
+import { requireOwnership, type CheckOwnership } from "./verify.js";
 
 type LimitedField = keyof typeof RUN_LIMITS;
 
@@ -35,3 +41,41 @@ export const runConfigSchema = z
       ctx.addIssue({ code: "custom", path: ["sessionName"], message: "Choose a saved session." });
     }
   });
+
+export function runRoutes(
+  runner: Runner,
+  tokens: TokenStore,
+  sessions: SessionStore,
+  check?: CheckOwnership,
+): Router {
+  const router = Router();
+
+  router.post("/", async (req, res) => {
+    const config = parseBody(runConfigSchema, req.body);
+    if (runner.active) throw new RunConflictError("A run is already active.");
+
+    const { hostname } = parseTargetUrl(config.targetUrl);
+    if (config.sessionMode === "saved") {
+      const { host } = await sessions.read(config.sessionName!);
+      if (host !== hostname) {
+        const message = `This session was recorded for ${host} and cannot be used on ${hostname}.`;
+        throw new HttpError(400, message, { sessionName: message });
+      }
+    }
+    await requireOwnership(hostname, tokens, check);
+    // start() checks again, in case another run started during the checks above.
+    res.status(201).json(runner.start(config));
+  });
+
+  router.get("/current", (_req, res) => {
+    res.json(runner.snapshot());
+  });
+
+  for (const action of ["pause", "resume", "stop"] as const) {
+    router.post(`/current/${action}`, (_req, res) => {
+      res.json(runner[action]());
+    });
+  }
+
+  return router;
+}
