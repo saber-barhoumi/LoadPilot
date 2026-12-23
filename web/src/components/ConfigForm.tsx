@@ -55,8 +55,7 @@ export function ConfigForm({ draft, errors, disabled, onChange }: Props) {
   };
 
   return (
-    <fieldset disabled={disabled} className="card space-y-5">
-      <legend className="sr-only">Test configuration</legend>
+    <fieldset disabled={disabled} aria-label="Test configuration" className="card space-y-5">
       {textField("targetUrl", "Target URL")}
       {host && !isLoopback(host) && <VerifyPanel key={host} host={host} />}
 
