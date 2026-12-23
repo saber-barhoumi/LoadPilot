@@ -27,3 +27,27 @@ export function parseTargetUrl(input: string): URL {
   }
   return url;
 }
+
+// ---- Ownership verification ----
+
+/** Accepts a bare hostname only: no scheme, port, path or credentials. */
+export function parseHostname(input: string): string {
+  let url: URL;
+  try {
+    url = new URL(`https://${input}`);
+  } catch {
+    throw new GuardError("Enter a valid hostname, such as staging.example.com.");
+  }
+  if (/[/\\?#@\s]/.test(input) || url.port || url.hostname !== input.toLowerCase()) {
+    throw new GuardError("Enter only the hostname, such as staging.example.com.");
+  }
+  return url.hostname;
+}
+
+export function generateToken(): string {
+  return `loadpilot-${randomBytes(32).toString("hex")}`;
+}
+
+export function verificationUrl(hostname: string): string {
+  return `https://${hostname}${VERIFY_PATH}`;
+}
