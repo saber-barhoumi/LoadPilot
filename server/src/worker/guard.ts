@@ -110,3 +110,20 @@ export async function checkOwnership(
     return fail(`Could not reach ${url}: ${cause instanceof Error ? cause.message : cause}`);
   }
 }
+
+// ---- Browser request rules ----
+
+const NETWORK_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
+const INLINE_PROTOCOLS = new Set(["about:", "data:", "blob:"]);
+
+/** True when the browser may load `requestUrl` while testing `hostname`. */
+export function isAllowedRequest(requestUrl: string, hostname: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(requestUrl);
+  } catch {
+    return false;
+  }
+  if (INLINE_PROTOCOLS.has(url.protocol)) return true;
+  return NETWORK_PROTOCOLS.has(url.protocol) && url.hostname === hostname;
+}
